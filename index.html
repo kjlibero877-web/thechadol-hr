@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0"/>
+  <meta name="mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="더차돌 HR"/>
+  <meta name="theme-color" content="#0f172a"/>
+  <title>더차돌 HR — Firebase</title>
+  <link rel="manifest" href="manifest.json"/>
+  <link rel="apple-touch-icon" href="icon-192.png"/>
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png"/>
+  <link rel="shortcut icon" href="icon-192.png"/>
+
+<script src="libs.js"></script>
+  <!-- Firebase Compat SDK (v9 compat = global firebase object) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+
+  <style>
+    *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+    body{margin:0;padding:0;font-family:'Apple SD Gothic Neo','Noto Sans KR',sans-serif;background:#f1f5f9;overflow-x:hidden;}
+    #root{min-height:100vh;}
+    ::-webkit-scrollbar{width:6px;height:6px;}
+    ::-webkit-scrollbar-track{background:#f1f5f9;}
+    ::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:99px;}
+    input,select,textarea{font-family:inherit;}
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0f172a;flex-direction:column;gap:16px;">
+      <div style="width:44px;height:44px;background:#f59e0b;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:22px;">🏢</div>
+      <div style="color:#fff;font-weight:700;font-size:15px;">더차돌 HR</div>
+      <div style="color:#475569;font-size:12px;">Firebase 초기화 중...</div>
+    </div>
+  </div>
+
+  <!-- Firebase 초기화 -->
+  <script>
+    const firebaseConfig = {
+      apiKey: "AIzaSyATOyD8S45in88mcH7rUvssQ71EItq6eyk",
+      authDomain: "thechadol.firebaseapp.com",
+      projectId: "thechadol",
+      storageBucket: "thechadol.firebasestorage.app",
+      messagingSenderId: "739167398117",
+      appId: "1:739167398117:web:144596d065118208bccc0c",
+      measurementId: "G-8VWKHKCZDD"
+    };
+    firebase.initializeApp(firebaseConfig);
+    console.log("[완료] Firebase 초기화 완료");
+  </script>
+
+  <!-- React App -->
+  <script src="app.js"></script>
+
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then(function(regs) {
+        regs.forEach(function(reg) { reg.unregister(); });
+      });
+      if ('caches' in window) {
+        caches.keys().then(function(keys) {
+          keys.forEach(function(key) { caches.delete(key); });
+        });
+      }
+    }
+  </script>
+</body>
+</html>
