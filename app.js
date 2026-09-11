@@ -1474,7 +1474,7 @@ function Dashboard({
   currentUser
 }) {
   const isAdmin = currentUser.role === "admin";
-  const activeEmps = employees.filter(e => e.status === "재직");
+  const activeEmps = employees.filter(e => e.status === "재직" || e.status === "휴직");
   const retiredEmps = employees.filter(e => e.status === "퇴직");
   const pendingLeaves = leaves.filter(l => l.status === "대기").length;
   const todayAtt = attendance.filter(a => a.date === todayStr);
@@ -3123,13 +3123,16 @@ function LeaveManagement({
     if (!confirm("연차 기록을 삭제하시겠습니까?")) return;
     setLeaves(prev => prev.filter(l => l.id !== id));
   }
-  const activeEmps = employees.filter(e => e.status === "재직");
+  const activeEmps = employees.filter(e => e.status === "재직" || e.status === "휴직");
   const visible = leaves.filter(l => {
+    const emp = employees.find(e => String(e.id) === String(l.empId));
+    // 퇴사 직원: 특정 직원 선택 시에만 표시 (소급 확인용), 기본 전체 목록엔 숨김
+    if (isAdmin && selEmp === "전체" && emp?.status === "퇴직") return false;
     if (!isAdmin && String(l.empId) !== String(currentUser.empId)) return false;
     if (isAdmin && selEmp !== "전체" && String(l.empId) !== String(selEmp)) return false;
     return filter === "전체" || l.status === filter;
   }).sort((a, b) => b.appliedAt.localeCompare(a.appliedAt));
-  const stats = employees.filter(e => isAdmin || e.id === currentUser.empId).map(emp => ({
+  const stats = employees.filter(e => (e.status === "재직" || e.status === "휴직") && (isAdmin || String(e.id) === String(currentUser.empId))).map(emp => ({
     emp,
     used: calcUsed(emp.id, leaves),
     total: getEffectiveLeave(emp),
