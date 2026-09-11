@@ -1,4 +1,3 @@
-
 const {
   useState,
   useEffect,
@@ -704,11 +703,98 @@ function calcAutoLeave(joinDate, baseDate) {
 }
 
 /* 연차 자동계산 여부: emp.autoLeave === true 이면 자동, false/undefined 면 수동(totalLeave 사용) */
-function getEffectiveLeave(emp) {
+function getEffectiveLeaveAt(emp, atDate) {
   if (emp.autoLeave !== false) {
-    return calcAutoLeave(emp.joinDate).total;
+    return calcAutoLeave(emp.joinDate, atDate).total;
   }
   return emp.totalLeave || 15;
+}
+function getEffectiveLeave(emp) {
+  return getEffectiveLeaveAt(emp);
+}
+
+/* ─── 입사일 기준 연차 회계연도(anniversary) 계산 ───
+   입사일을 기준으로 매년 리셋되는 "이번 기간(start~end)"과
+   "직전 기간(prevStart~prevEnd)"을 구한다. 입사 1년 미만이면 직전 기간 없음(null). */
+function addYearsUTC(d, n) {
+  const r = new Date(d.getTime());
+  r.setUTCFullYear(r.getUTCFullYear() + n);
+  return r;
+}
+function getLeaveYearRange(joinDate, baseDate) {
+  if (!joinDate) return null;
+  const join = new Date(joinDate);
+  const base = baseDate ? new Date(baseDate) : new Date();
+  if (isNaN(join.getTime()) || base < join) return null;
+  let n = base.getUTCFullYear() - join.getUTCFullYear();
+  let start = addYearsUTC(join, n);
+  while (start > base) {
+    n--;
+    start = addYearsUTC(join, n);
+  }
+  while (addYearsUTC(join, n + 1) <= base) {
+    n++;
+    start = addYearsUTC(join, n);
+  }
+  const end = new Date(addYearsUTC(join, n + 1).getTime() - 86400000);
+  const prevStart = n > 0 ? addYearsUTC(join, n - 1) : null;
+  const prevEnd = n > 0 ? new Date(start.getTime() - 86400000) : null;
+  const toStr = d => d ? d.toISOString().slice(0, 10) : null;
+  return {
+    start: toStr(start),
+    end: toStr(end),
+    prevStart: toStr(prevStart),
+    prevEnd: toStr(prevEnd),
+    yearIndex: n
+  };
+}
+
+/* 특정 기간(start~end) 내 "시작일" 기준으로 사용한 연차만 집계 (전년/올해 구분용) */
+function calcUsedInRange(empId, leaves, start, end) {
+  if (!start) return 0;
+  return leaves.filter(l => String(l.empId) === String(empId) && l.status === "승인" && l.startDate >= start && l.startDate <= end).reduce((s, l) => s + l.days, 0);
+}
+
+/* 입사일 기준 회계연도별 연차 통계
+   - currentTotal/currentUsed/currentRemaining: 이번 기간(올해) 기준, 실제 신청·사용에 쓰임
+   - prevTotal/prevUsed/prevUnused: 직전 기간(작년) 기준, 참고 표시 전용 (올해 잔여에 합산되지 않고 사용도 불가) */
+function getLeaveYearStats(emp, leaves, baseDate) {
+  const range = getLeaveYearRange(emp.joinDate, baseDate);
+  if (!range) {
+    const total = getEffectiveLeaveAt(emp, baseDate);
+    const used = calcUsed(emp.id, leaves);
+    return {
+      currentTotal: total,
+      currentUsed: used,
+      currentRemaining: total - used,
+      prevTotal: 0,
+      prevUsed: 0,
+      prevUnused: 0,
+      periodStart: null,
+      periodEnd: null
+    };
+  }
+  const currentTotal = getEffectiveLeaveAt(emp, baseDate);
+  const currentUsed = calcUsedInRange(emp.id, leaves, range.start, range.end);
+  const currentRemaining = currentTotal - currentUsed;
+  let prevTotal = 0,
+    prevUsed = 0,
+    prevUnused = 0;
+  if (range.prevStart) {
+    prevTotal = getEffectiveLeaveAt(emp, range.prevEnd);
+    prevUsed = calcUsedInRange(emp.id, leaves, range.prevStart, range.prevEnd);
+    prevUnused = Math.max(prevTotal - prevUsed, 0);
+  }
+  return {
+    currentTotal,
+    currentUsed,
+    currentRemaining,
+    prevTotal,
+    prevUsed,
+    prevUnused,
+    periodStart: range.start,
+    periodEnd: range.end
+  };
 }
 
 /* ═══════════════════════ BASE UI ═══════════════════════ */
@@ -1683,13 +1769,15 @@ function Dashboard({
     }));
   }))) : (() => {
     const myEmp = employees.find(e => e.id === currentUser.empId);
-    const used = calcUsed(currentUser.empId, leaves);
-    const effectiveTotal = getEffectiveLeave(myEmp || {
+    const myYs = getLeaveYearStats(myEmp || {
       joinDate: "",
       autoLeave: false,
       totalLeave: 15
-    });
-    const remaining = effectiveTotal - used;
+    }, leaves);
+    const used = myYs.currentUsed;
+    const effectiveTotal = myYs.currentTotal;
+    const remaining = myYs.currentRemaining;
+    const prevUnused = myYs.prevUnused;
     const myLeaves = leaves.filter(l => String(l.empId) === String(currentUser.empId));
     const myAtt = attendance.filter(a => String(a.empId) === String(currentUser.empId)).slice(0, 5);
     const mySalary = salary.filter(s => String(s.empId) === String(currentUser.empId)).sort((a, b) => b.month.localeCompare(a.month))[0];
@@ -1705,7 +1793,7 @@ function Dashboard({
       label: "\uC794\uC5EC \uC5F0\uCC28",
       value: remaining + "일",
       color: "#10b981",
-      sub: `총 ${effectiveTotal}일 중`
+      sub: `총 ${effectiveTotal}일 중` + (prevUnused > 0 ? ` · 작년미사용 ${prevUnused}일 별도` : "")
     }), /*#__PURE__*/React.createElement(StatCard, {
       icon: "\u2705",
       label: "\uC0AC\uC6A9 \uC5F0\uCC28",
@@ -1734,7 +1822,16 @@ function Dashboard({
         fontSize: 14,
         marginBottom: 14
       }
-    }, "\uB0B4 \uC5F0\uCC28 \uD604\uD669"), myLeaves.slice(0, 5).map(l => {
+    }, "\uB0B4 \uC5F0\uCC28 \uD604\uD669"), prevUnused > 0 && /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 12,
+        color: "#92400e",
+        background: "#fef3c7",
+        borderRadius: 8,
+        padding: "8px 10px",
+        marginBottom: 12
+      }
+    }, "\uD83D\uDCCC \uC791\uB144 \uBBF8\uC0AC\uC6A9 \uC5F0\uCC28 ", prevUnused, "\uC77C (\uCC38\uACE0\uC6A9, \uC62C\ud574 \uC5F0\uCC28\uC5D0 \ud569\uc0b0\ub418\uc9c0 \uc54a\uc73c\uba70 \uc0ac\uc6a9\ud560 \uc218 \uc5c6\uc74c)"), myLeaves.slice(0, 5).map(l => {
       const st = LEAVE_STATUS[l.status];
       return /*#__PURE__*/React.createElement("div", {
         key: l.id,
@@ -1974,8 +2071,9 @@ function EmployeeDetail({
     a.download = doc.name;
     a.click();
   }
-  const used = calcUsed(emp.id, leaves);
-  const remaining = (data.totalLeave || 15) - used;
+  const ys = getLeaveYearStats(data, leaves);
+  const used = ys.currentUsed;
+  const remaining = ys.currentRemaining;
   return /*#__PURE__*/React.createElement(Modal, {
     title: "\uC9C1\uC6D0 \uC0C1\uC138 \uC815\uBCF4",
     onClose: onClose,
@@ -2073,9 +2171,13 @@ function EmployeeDetail({
     bg: data.status === "재직" ? "#d1fae5" : data.status === "퇴직" ? "#fee2e2" : "#fef3c7",
     color: data.status === "재직" ? "#065f46" : data.status === "퇴직" ? "#991b1b" : "#92400e"
   }), /*#__PURE__*/React.createElement(Badge, {
-    text: `잔여연차 ${(data.autoLeave !== false ? calcAutoLeave(data.joinDate).total : data.totalLeave || 15) - calcUsed(data.id || 0, [])}일`,
-    bg: (data.autoLeave !== false ? calcAutoLeave(data.joinDate).total : data.totalLeave || 15) - calcUsed(data.id || 0, []) < 3 ? "#fee2e2" : "#eff6ff",
-    color: (data.autoLeave !== false ? calcAutoLeave(data.joinDate).total : data.totalLeave || 15) - calcUsed(data.id || 0, []) < 3 ? "#991b1b" : "#1d4ed8"
+    text: `잔여연차 ${remaining}일`,
+    bg: remaining < 3 ? "#fee2e2" : "#eff6ff",
+    color: remaining < 3 ? "#991b1b" : "#1d4ed8"
+  }), ys.prevUnused > 0 && /*#__PURE__*/React.createElement(Badge, {
+    text: `작년미사용 ${ys.prevUnused}일(참고)`,
+    bg: "#fef3c7",
+    color: "#92400e"
   })))), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -2245,7 +2347,7 @@ function EmployeeDetail({
       highlight: true
     }, {
       label: "잔여 연차",
-      value: `${auto.total - calcUsed(data.id || 0, [])}일`
+      value: `${remaining}일`
     }].map(c => /*#__PURE__*/React.createElement("div", {
       key: c.label,
       style: {
@@ -2280,7 +2382,16 @@ function EmployeeDetail({
         marginLeft: 6,
         fontWeight: 700
       }
-    }, "\xB7 \uCD5C\uB300 25\uC77C \uB3C4\uB2EC")), /*#__PURE__*/React.createElement("div", {
+    }, "\xB7 \uCD5C\uB300 25\uC77C \uB3C4\uB2EC")), ys.prevUnused > 0 && /*#__PURE__*/React.createElement("div", {
+      style: {
+        marginTop: 6,
+        fontSize: 11,
+        color: "#92400e",
+        background: "#fef3c7",
+        borderRadius: 6,
+        padding: "6px 10px"
+      }
+    }, "\uD83D\uDCCC \uC791\uB144(\uc804 \ud68c\uacc4\uc5f0\ub3c4) \ubbf8\uc0ac\uc6a9 \uc5f0\ucc28 ", ys.prevUnused, "\uc77c \u2013 \ucc38\uace0\uc6a9\uc73c\ub85c\ub9cc \ud45c\uc2dc\ub418\uba70 \uc62c\ud574 \uc5f0\ucc28\uc5d0 \ud569\uc0b0\ub418\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4."), /*#__PURE__*/React.createElement("div", {
       style: {
         marginTop: 8,
         fontSize: 10,
@@ -2768,9 +2879,11 @@ function EmployeeList({
       gap: 14
     }
   }, filtered.map(emp => {
-    const used = calcUsed(emp.id, leaves);
-    const effectiveTotal = getEffectiveLeave(emp);
-    const remaining = effectiveTotal - used;
+    const ys = getLeaveYearStats(emp, leaves);
+    const used = ys.currentUsed;
+    const effectiveTotal = ys.currentTotal;
+    const remaining = ys.currentRemaining;
+    const prevUnused = ys.prevUnused;
     const pct = Math.min(used / effectiveTotal * 100, 100);
     const autoInfo = calcAutoLeave(emp.joinDate);
     return /*#__PURE__*/React.createElement(Card, {
@@ -2854,7 +2967,16 @@ function EmployeeList({
         fontSize: 10,
         color: "#94a3b8"
       }
-    }, "\uADFC\uC18D ", autoInfo.years, "\uB144 ", autoInfo.months, "\uAC1C\uC6D4")), /*#__PURE__*/React.createElement("div", {
+    }, "\uADFC\uC18D ", autoInfo.years, "\uB144 ", autoInfo.months, "\uAC1C\uC6D4"), prevUnused > 0 && /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 10,
+        color: "#92400e",
+        background: "#fef3c7",
+        borderRadius: 99,
+        padding: "1px 6px",
+        fontWeight: 700
+      }
+    }, "\uC791\ub144\ubbf8\uc0ac\uc6a9 ", prevUnused, "\uc77c")), /*#__PURE__*/React.createElement("div", {
       style: {
         marginTop: 6
       }
@@ -3074,7 +3196,7 @@ function LeaveManagement({
     if (!adminForm.empId || !adminForm.startDate || !adminForm.endDate) return alert("직원, 시작일, 종료일을 입력해주세요.");
     const days = adminForm.days ? Number(adminForm.days) : adminForm.type === "반차" ? 0.5 : Math.round((new Date(adminForm.endDate) - new Date(adminForm.startDate)) / 86400000) + 1;
     const emp = employees.find(e => e.id === Number(adminForm.empId));
-    const remaining = getEffectiveLeave(emp || {}) - calcUsed(Number(adminForm.empId), leaves);
+    const remaining = getLeaveYearStats(emp || {}, leaves).currentRemaining;
     if (days > remaining) {
       if (!confirm("주의: 잔여 연차(" + remaining + "일)를 초과합니다(" + days + "일). 그래도 입력하시겠습니까?")) return;
     }
@@ -3132,12 +3254,16 @@ function LeaveManagement({
     if (isAdmin && selEmp !== "전체" && String(l.empId) !== String(selEmp)) return false;
     return filter === "전체" || l.status === filter;
   }).sort((a, b) => b.appliedAt.localeCompare(a.appliedAt));
-  const stats = employees.filter(e => (e.status === "재직" || e.status === "휴직") && (isAdmin || String(e.id) === String(currentUser.empId))).map(emp => ({
-    emp,
-    used: calcUsed(emp.id, leaves),
-    total: getEffectiveLeave(emp),
-    remaining: getEffectiveLeave(emp) - calcUsed(emp.id, leaves)
-  }));
+  const stats = employees.filter(e => (e.status === "재직" || e.status === "휴직") && (isAdmin || String(e.id) === String(currentUser.empId))).map(emp => {
+    const ys = getLeaveYearStats(emp, leaves);
+    return {
+      emp,
+      used: ys.currentUsed,
+      total: ys.currentTotal,
+      remaining: ys.currentRemaining,
+      prevUnused: ys.prevUnused
+    };
+  });
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -3172,7 +3298,8 @@ function LeaveManagement({
     emp,
     used,
     remaining,
-    total
+    total,
+    prevUnused
   }) => {
     const pct = Math.min(used / total * 100, 100);
     return /*#__PURE__*/React.createElement(Card, {
@@ -3231,7 +3358,17 @@ function LeaveManagement({
         width: `${pct}%`,
         transition: "width 0.4s"
       }
-    })), isAdmin && /*#__PURE__*/React.createElement("div", {
+    })), prevUnused > 0 && /*#__PURE__*/React.createElement("div", {
+      style: {
+        marginTop: 6,
+        fontSize: 10,
+        color: "#92400e",
+        background: "#fef3c7",
+        borderRadius: 6,
+        padding: "3px 8px",
+        fontWeight: 600
+      }
+    }, "\uC791\ub144\ubbf8\uc0ac\uc6a9 ", prevUnused, "\uc77c (\ucc38\uace0\uc6a9)"), isAdmin && /*#__PURE__*/React.createElement("div", {
       style: {
         marginTop: 8,
         display: "flex",
@@ -5035,15 +5172,18 @@ function LeaveCalculator({
   const baseDate = new Date().toISOString().slice(0, 10);
   const rows = employees.filter(e => e.status === "재직").map(emp => {
     const auto = calcAutoLeave(emp.joinDate, baseDate);
-    const effective = getEffectiveLeave(emp);
-    const used = calcUsed(emp.id, leaves);
-    const remaining = effective - used;
+    const ys = getLeaveYearStats(emp, leaves, baseDate);
+    const effective = ys.currentTotal;
+    const used = ys.currentUsed;
+    const remaining = ys.currentRemaining;
+    const prevUnused = ys.prevUnused;
     return {
       emp,
       auto,
       effective,
       used,
-      remaining
+      remaining,
+      prevUnused
     };
   }).sort((a, b) => b.auto.totalMonths - a.auto.totalMonths);
   const TIERS = [{
@@ -5141,7 +5281,7 @@ function LeaveCalculator({
     style: {
       background: "#f8fafc"
     }
-  }, ["직원", "부서", "입사일", "근속", "연차(자동)", "연차(적용)", "사용", "잔여", "계산방식"].map(h => /*#__PURE__*/React.createElement("th", {
+  }, ["직원", "부서", "입사일", "근속", "연차(자동)", "연차(적용)", "사용", "잔여", "작년미사용", "계산방식"].map(h => /*#__PURE__*/React.createElement("th", {
     key: h,
     style: {
       padding: "11px 14px",
@@ -5156,7 +5296,8 @@ function LeaveCalculator({
     auto,
     effective,
     used,
-    remaining
+    remaining,
+    prevUnused
   }) => {
     const tier = TIERS.find(t => (auto.totalMonths || 0) >= t.min && (auto.totalMonths || 0) < t.max) || TIERS[0];
     return /*#__PURE__*/React.createElement("tr", {
@@ -5232,6 +5373,12 @@ function LeaveCalculator({
       }
     }, remaining, "\uC77C"), /*#__PURE__*/React.createElement("td", {
       style: {
+        padding: "11px 14px",
+        color: prevUnused > 0 ? "#92400e" : "#cbd5e1",
+        fontWeight: prevUnused > 0 ? 700 : 400
+      }
+    }, prevUnused > 0 ? prevUnused + "\uC77C" : "-"), /*#__PURE__*/React.createElement("td", {
+      style: {
         padding: "11px 14px"
       }
     }, /*#__PURE__*/React.createElement("span", {
@@ -5261,7 +5408,7 @@ function LeaveCalculator({
       color: "#0f172a",
       marginBottom: 4
     }
-  }, "\uD83D\uDCCB \uADFC\uB85C\uAE30\uC900\uBC95 \uC81C60\uC870 \uC5F0\uCC28 \uC0B0\uC815 \uAE30\uC900"), /*#__PURE__*/React.createElement("div", null, "\xB7 ", /*#__PURE__*/React.createElement("strong", null, "1\uB144 \uBBF8\uB9CC"), ": 1\uAC1C\uC6D4 \uAC1C\uADFC \uC2DC 1\uC77C \uBC1C\uC0DD, \uCD5C\uB300 11\uC77C"), /*#__PURE__*/React.createElement("div", null, "\xB7 ", /*#__PURE__*/React.createElement("strong", null, "1\uB144 \uC774\uC0C1"), ": 15\uC77C \uAE30\uBCF8 \uBD80\uC5EC"), /*#__PURE__*/React.createElement("div", null, "\xB7 ", /*#__PURE__*/React.createElement("strong", null, "3\uB144 \uC774\uC0C1"), ": 2\uB144\uB9C8\uB2E4 1\uC77C \uAC00\uC0B0 (3~4\uB144=16\uC77C, 5~6\uB144=17\uC77C ... \uCD5C\uB300 25\uC77C)"), /*#__PURE__*/React.createElement("div", null, "\xB7 \uC9C1\uC6D0 \uC0C1\uC138 > \uAE30\uBCF8\uC815\uBCF4 \uD0ED\uC5D0\uC11C \uC790\uB3D9\u2194\uC218\uB3D9 \uC804\uD658 \uAC00\uB2A5\uD569\uB2C8\uB2E4.")));
+  }, "\uD83D\uDCCB \uADFC\uB85C\uAE30\uC900\uBC95 \uC81C60\uC870 \uC5F0\uCC28 \uC0B0\uC815 \uAE30\uC900"), /*#__PURE__*/React.createElement("div", null, "\xB7 ", /*#__PURE__*/React.createElement("strong", null, "1\uB144 \uBBF8\uB9CC"), ": 1\uAC1C\uC6D4 \uAC1C\uADFC \uC2DC 1\uC77C \uBC1C\uC0DD, \uCD5C\uB300 11\uC77C"), /*#__PURE__*/React.createElement("div", null, "\xB7 ", /*#__PURE__*/React.createElement("strong", null, "1\uB144 \uC774\uC0C1"), ": 15\uC77C \uAE30\uBCF8 \uBD80\uC5EC"), /*#__PURE__*/React.createElement("div", null, "\xB7 ", /*#__PURE__*/React.createElement("strong", null, "3\uB144 \uC774\uC0C1"), ": 2\uB144\uB9C8\uB2E4 1\uC77C \uAC00\uC0B0 (3~4\uB144=16\uC77C, 5~6\uB144=17\uC77C ... \uCD5C\uB300 25\uC77C)"), /*#__PURE__*/React.createElement("div", null, "\xB7 \uC785\uC0AC\uC77C\uC744 \uAE30\uC900\uC73C\uB85C \uB9E4\uB144 \uC5F0\uCC28\uAC00 \uB9AC\uC14B\uB418\uba70, \uC804\ub144\ub3c4 \ubbf8\uc0ac\uc6a9 \uc5f0\ucc28\ub294 \'\uc791\ub144\ubbf8\uc0ac\uc6a9\' \uceec\ub7fc\uc5d0 \ucc38\uace0\uc6a9\uc73c\ub85c\ub9cc \ud45c\uc2dc\ub418\uace0 \uc62c\ud574 \uc5f0\ucc28\uc5d0\ub294 \ud569\uc0b0\ub418\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4."), /*#__PURE__*/React.createElement("div", null, "\xB7 \uC9C1\uC6D0 \uC0C1\uC138 > \uAE30\uBCF8\uC815\uBCF4 \uD0ED\uC5D0\uC11C \uC790\uB3D9\u2194\uC218\uB3D9 \uC804\uD658 \uAC00\uB2A5\uD569\uB2C8\uB2E4.")));
 }
 
 /* ═══════════════════════ NOTICES ═══════════════════════ */
@@ -5980,26 +6127,30 @@ function ExcelExport({
     try {
       const wb = window.XLSX.utils.book_new();
       if (type === "all" || type === "employees") {
-        const rows = employees.map(e => ({
-          "이름": e.name,
-          "부서": e.dept,
-          "직위": e.position,
-          "직급": e.rank,
-          "고용형태": e.employType,
-          "성별": e.gender,
-          "생년월일": e.birthDate,
-          "연락처": e.phone,
-          "이메일": e.email,
-          "입사일": e.joinDate,
-          "퇴사일": e.resignDate || "",
-          "재직상태": e.status,
-          "총연차": e.totalLeave,
-          "사용연차": calcUsed(e.id, leaves),
-          "잔여연차": e.totalLeave - calcUsed(e.id, leaves),
-          "기본급": e.baseSalary,
-          "계좌": e.bankAccount,
-          "긴급연락처": e.emergency?.phone || ""
-        }));
+        const rows = employees.map(e => {
+          const ys = getLeaveYearStats(e, leaves);
+          return {
+            "이름": e.name,
+            "부서": e.dept,
+            "직위": e.position,
+            "직급": e.rank,
+            "고용형태": e.employType,
+            "성별": e.gender,
+            "생년월일": e.birthDate,
+            "연락처": e.phone,
+            "이메일": e.email,
+            "입사일": e.joinDate,
+            "퇴사일": e.resignDate || "",
+            "재직상태": e.status,
+            "총연차": ys.currentTotal,
+            "사용연차": ys.currentUsed,
+            "잔여연차": ys.currentRemaining,
+            "전년도미사용연차(참고)": ys.prevUnused,
+            "기본급": e.baseSalary,
+            "계좌": e.bankAccount,
+            "긴급연락처": e.emergency?.phone || ""
+          };
+        });
         window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(rows), "직원명부");
       }
       if (type === "all" || type === "leaves") {
